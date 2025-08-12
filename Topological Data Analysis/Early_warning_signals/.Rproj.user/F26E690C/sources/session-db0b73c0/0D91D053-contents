@@ -1,0 +1,212 @@
+################################################################################
+# Persistence Landscape & Hat Functions 시각화 (US Dotcom Crash)
+################################################################################
+
+# 1. 라이브러리 로드 -----------------------------------------------------------
+library(quantmod)
+library(dplyr)
+library(TDA)
+library(ggplot2)
+library(pracma)   # trapz() 함수 사용
+
+# 2. 데이터 불러오기 및 전처리 --------------------------------------------------
+tickers    <- c("^GSPC", "^DJI", "^IXIC", "^RUT")
+crash_date <- as.Date("2000-03-10")
+
+getSymbols(tickers, src = "yahoo", from = "1995-01-01", to = crash_date + 1, auto.assign = TRUE)
+
+sp500     <- Cl(GSPC)
+djia      <- Cl(DJI)
+nasdaq    <- Cl(IXIC)
+russell2k <- Cl(RUT)
+
+merged_all <- Reduce(function(x, y) merge(x, y, join = "inner"),
+                     list(sp500, djia, nasdaq, russell2k))
+colnames(merged_all) <- c("S_P500", "DJIA", "Nasdaq", "Russell2000")
+
+last_idx <- which(index(merged_all) == crash_date)
+stopifnot(length(last_idx) == 1)
+
+P_matrix    <- merged_all[(last_idx - 1000) : last_idx, ]
+log_returns <- diff(log(P_matrix))[-1, ]
+returns_df  <- data.frame(
+  date          = index(log_returns),
+  r_S_P500      = as.numeric(log_returns[, "S_P500"]),
+  r_DJIA        = as.numeric(log_returns[, "DJIA"]),
+  r_Nasdaq      = as.numeric(log_returns[, "Nasdaq"]),
+  r_Russell2000 = as.numeric(log_returns[, "Russell2000"])
+)
+
+# 3. 파라미터 설정 -------------------------------------------------------------
+w1            <- 50
+n             <- nrow(returns_df)    # 1000
+max_scale     <- 0.05
+tseq          <- seq(0, max_scale, length.out = 200)
+j_values      <- w1:n
+L1_series     <- numeric(length(j_values))
+save_interval <- 50
+
+# 4. 반복문: Persistence Landscape & Hat 함수 계산 및 시각화 ----------------------
+for (j in j_values) {
+  idx_start <- j - w1 + 1
+  idx_end   <- j
+  
+  # 4.1 점 구름 매트릭스
+  PC_mat <- as.matrix(
+    returns_df[idx_start:idx_end,
+               c("r_S_P500", "r_DJIA", "r_Nasdaq", "r_Russell2000")]
+  )
+  
+  # 4.2 Persistence Diagram
+  Diag <- ripsDiag(
+    X             = PC_mat,
+    maxdimension  = 1,
+    maxscale      = max_scale,
+    dist          = "euclidean",
+    library       = "GUDHI",
+    printProgress = FALSE
+  )$diagram
+  
+  # 4.3 1차원 루프만 추출
+  Diag_loops <- Diag[Diag[, 1] == 1, , drop = FALSE]
+  if (nrow(Diag_loops) == 0) next
+  births    <- Diag_loops[, "Birth"]
+  deaths    <- Diag_loops[, "Death"]
+  num_loops <- length(births)
+  
+  # 4.4 hat 함수 행렬 생성
+  hat_matrix <- matrix(0, nrow = num_loops, ncol = length(tseq))
+  for (i in seq_len(num_loops)) {
+    b <- births[i]; d <- deaths[i]
+    hat_matrix[i, ] <- pmax(pmin(tseq - b, d - tseq), 0)
+  }
+  
+  # 4.5 df_loops 생성
+  df_loops <- bind_rows(
+    lapply(seq_len(num_loops), function(i) {
+      data.frame(
+        epsilon = tseq,
+        value   = hat_matrix[i, ],
+        loop_id = paste0("(", round(births[i], 4), ",", round(deaths[i], 4), ")")
+      )
+    })
+  )
+  
+  # 4.6 Hat 함수 그래프 (y 축 고정, j=50의 배수일 때만 출력·저장)
+  if (j %% save_interval == 0) {
+    p_hats <- ggplot(df_loops, aes(x = epsilon, y = value, group = loop_id, color = loop_id)) +
+      geom_line(size = 0.8, alpha = 0.6) +
+      labs(
+        title = paste0("Persistence Landscape (j = ", j, ")"),
+        x     = "scale (ε)",
+        y     = expression(f[b,d](ε))
+      ) +
+      coord_cartesian(ylim = c(0, 0.004)) +
+      theme_minimal() +
+      theme(
+        plot.title      = element_text(hjust = 0.5, size = 14),
+        axis.title      = element_text(size = 12),
+        axis.text       = element_text(size = 10),
+        legend.position = "none"
+      )
+    
+    print(p_hats)
+    ggsave(
+      filename = paste0("PL_right_US_Dotcom_j=", j, ".png"),
+      plot     = p_hats,
+      width    = 7,
+      height   = 4.5,
+      dpi      = 300,
+      bg       = "white"
+    )
+  }
+  
+  # 4.7 Persistence Landscape λ_k(x) 계산
+  lambdas_list <- lapply(seq_len(num_loops), function(k_idx) {
+    apply(hat_matrix, 2, function(v) {
+      sv <- sort(v, decreasing = TRUE)
+      if (length(sv) < k_idx) 0 else sv[k_idx]
+    })
+  })
+  
+  # 4.8 L1‐norm 계산
+  L1_series[j - w1 + 1] <- sum(sapply(lambdas_list, function(lambda_k) trapz(tseq, lambda_k)))
+  
+  # 4.9 df_landscape 생성
+  df_landscape <- bind_rows(
+    lapply(seq_len(num_loops), function(k_idx) {
+      data.frame(
+        epsilon = tseq,
+        lambda  = lambdas_list[[k_idx]],
+        k       = paste0("λ_", k_idx)
+      )
+    })
+  )
+  
+  # 4.10 Persistence Landscape 그래프 (기존처럼 j=50 배수에만 저장)
+  if (j %% save_interval == 0) {
+    p_pl <- ggplot(df_landscape, aes(x = epsilon, y = lambda, color = k)) +
+      geom_line(size = 0.8, alpha = 0.7) +
+      labs(
+        title = paste0("Persistence Landscape (j = ", j, ")"),
+        x     = "scale (ε)",
+        y     = expression(lambda == "{" ~ lambda[1](x) ~ "," ~ lambda[2](x) ~ ",…}")
+      ) +
+      coord_cartesian(ylim = c(0, 0.004)) +
+      theme_minimal() +
+      theme(
+        plot.title      = element_text(hjust = 0.5, size = 14),
+        axis.title      = element_text(size = 12),
+        axis.text       = element_text(size = 10),
+        legend.position = "right",
+        legend.key.size = unit(0.8, "lines"),
+        legend.text     = element_text(size = 8)
+      )
+    
+    print(p_pl)
+    ggsave(
+      filename = paste0("PL_US_Dotcom_j=", j, ".png"),
+      plot     = p_pl,
+      width    = 7,
+      height   = 4.5,
+      dpi      = 300,
+      bg       = "white"
+    )
+  }
+}
+
+# 5. L1‐norm 시계열 그리기 -------------------------------------------------------
+df_L1 <- data.frame(
+  j  = j_values,
+  L1 = L1_series
+)
+
+p_L1 <- ggplot(df_L1, aes(x = j, y = L1)) +
+  geom_line(color = "steelblue", size = 0.6) +
+  labs(
+    title = "L₁-norm of Persistence Landscape (US Dotcom crash)",
+    x     = "j (윈도우 끝 인덱스)",
+    y     = expression("L₁-norm")
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5, size = 14),
+    axis.title = element_text(size = 12),
+    axis.text  = element_text(size = 10)
+  )
+
+print(p_L1)
+ggsave(
+  filename = "L1-norm_US_Dotcom.png",
+  plot     = p_L1,
+  width    = 7,
+  height   = 4.5,
+  dpi      = 300,
+  bg       = "white"
+)
+
+write.csv(df_L1, "L1_series_us_dotcom.csv", row.names = FALSE)
+################################################################################
+# --- End of Script ---
+################################################################################
+

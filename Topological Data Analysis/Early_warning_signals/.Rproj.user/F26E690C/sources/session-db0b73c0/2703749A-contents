@@ -1,0 +1,193 @@
+################################################################################
+# R 스크립트: VAR & MPS 지표에 대한 Kendall’s τ correlation 계산 및 이벤트 표시
+################################################################################
+
+# 1. 필요한 패키지 로드 -----------------------------------------------------------
+library(dplyr)
+library(Kendall)    # Mann–Kendall τ 계산
+library(ggplot2)    # 시각화
+library(scales)     # pretty_breaks(), date_labels(), expansion()
+
+# 2. CSV 파일 읽어오기 -----------------------------------------------------------
+df_var <- read.csv(
+  "var_Residual_KR_1996.csv",
+  stringsAsFactors = FALSE
+) %>% mutate(Date = as.Date(Date))
+
+df_mps <- read.csv(
+  "mps_Residual_KR_1996_unnormalized.csv",
+  stringsAsFactors = FALSE
+) %>% mutate(Date = as.Date(Date))
+
+# 3. 윈도우 크기 및 threshold 값 설정 --------------------------------------------
+w        <- 250
+thr_var  <- 0.679
+thr_mps  <- 0.656
+
+# 4. Kendall’s τ 계산 함수 -------------------------------------------------------
+compute_tau <- function(x, w) {
+  N       <- length(x)
+  tau_vec <- rep(NA, N)
+  for (i in seq(w, N)) {
+    tau_vec[i] <- MannKendall(x[(i - w + 1):i])$tau
+  }
+  tau_vec
+}
+
+# 5. τ 값 계산 ---------------------------------------------------------------
+df_var$tau <- compute_tau(df_var$VAR, w)
+df_mps$tau <- compute_tau(df_mps$MPS, w)
+
+# 6. 이벤트 정의 ---------------------------------------------------------------
+events <- data.frame(
+  Date  = as.Date(c("2003-01-01", "2008-09-15", "2011-07-01", "2015-06-12")),
+  Label = c(
+    "Credit Card Crisis\n(01/01/2003)",
+    "Lehman Brothers bankruptcy\n(09/15/2008)",
+    "European Sovereign Debt Crisis\n(07/01/2011)",
+    "Chinese stock market crash\n(06/12/2015)"
+  )
+)
+
+# 7. y축 최대값 계산 (레이블 위치용) ---------------------------------------------
+ymax_var <- max(df_var$tau, na.rm = TRUE)
+ymax_mps <- max(df_mps$tau, na.rm = TRUE)
+
+# 8. VAR τ 시계열 플롯 -----------------------------------------------------------
+p_var_tau <- ggplot() +
+  # τ ≤ threshold 구간 (darkred)
+  geom_line(
+    data = df_var %>% filter(!is.na(tau) & tau <= thr_var),
+    aes(x = Date, y = tau),
+    color = "darkred", size = 0.8
+  ) +
+  # τ > threshold 구간 (red)
+  geom_line(
+    data = df_var %>% filter(!is.na(tau) & tau > thr_var),
+    aes(x = Date, y = tau),
+    color = "red", size = 0.8
+  ) +
+  # threshold 선
+  geom_hline(
+    yintercept = thr_var,
+    linetype   = "dashed",
+    color      = "black"
+  ) +
+  # T=값 노랑 형광펜
+  annotate(
+    "label",
+    x         = min(df_var$Date),
+    y         = thr_var,
+    label     = paste0("T=", thr_var),
+    hjust     = 0,
+    vjust     = -1,
+    fill      = "yellow",
+    label.size= 0
+  ) +
+  # 이벤트 수직선
+  geom_vline(
+    data = events,
+    aes(xintercept = Date),
+    linetype = "dashed",
+    color    = "black"
+  ) +
+  # 이벤트 레이블
+  geom_text(
+    data = events,
+    aes(x = Date, y = ymax_var, label = Label),
+    angle = 0,
+    hjust = 0,
+    vjust = -0.5,
+    size  = 3
+  ) +
+  # 축 및 제목
+  labs(
+    title = "Kendall's τ of VAR",
+    x     = "Date",
+    y     = expression(tau)
+  ) +
+  scale_x_date(
+    breaks      = pretty_breaks(n = 8),
+    date_labels = "%Y-%m"
+  ) +
+  scale_y_continuous(
+    limits = c(min(df_var$tau, na.rm = TRUE), ymax_var),
+    expand = expansion(mult = c(0, 0.1))
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title  = element_text(face = "bold", hjust = 0.5),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+print(p_var_tau)
+
+# 9. MPS τ 시계열 플롯 ----------------------------------------------------------
+p_mps_tau <- ggplot() +
+  geom_line(
+    data = df_mps %>% filter(!is.na(tau) & tau <= thr_mps),
+    aes(x = Date, y = tau),
+    color = "darkgreen", size = 0.8
+  ) +
+  geom_line(
+    data = df_mps %>% filter(!is.na(tau) & tau > thr_mps),
+    aes(x = Date, y = tau),
+    color = "blue", size = 0.8
+  ) +
+  geom_hline(
+    yintercept = thr_mps,
+    linetype   = "dashed",
+    color      = "black"
+  ) +
+  annotate(
+    "label",
+    x         = min(df_mps$Date),
+    y         = thr_mps,
+    label     = paste0("T=", thr_mps),
+    hjust     = 0,
+    vjust     = -1,
+    fill      = "yellow",
+    label.size= 0
+  ) +
+  geom_vline(
+    data = events,
+    aes(xintercept = Date),
+    linetype = "dashed",
+    color    = "black"
+  ) +
+  geom_text(
+    data = events,
+    aes(x = Date, y = ymax_mps, label = Label),
+    angle = 0,
+    hjust = 0,
+    vjust = -0.5,
+    size  = 3
+  ) +
+  labs(
+    title = "Kendall's τ of MPS",
+    x     = "Date",
+    y     = expression(tau)
+  ) +
+  scale_x_date(
+    breaks      = pretty_breaks(n = 8),
+    date_labels = "%Y-%m"
+  ) +
+  scale_y_continuous(
+    limits = c(min(df_mps$tau, na.rm = TRUE), ymax_mps),
+    expand = expansion(mult = c(0, 0.1))
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title  = element_text(face = "bold", hjust = 0.5),
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+print(p_mps_tau)
+
+
+print("VAR τ > 0.679 구간:")
+print(var_periods)
+
+print("MPS τ > 0.656 구간:")
+print(mps_periods)
+
